@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useSuiClient, useCurrentAccount } from '@mysten/dapp-kit';
 import { Transaction } from '@mysten/sui/transactions';
 import { useSponsoredTransaction } from '@/hooks/useSponsoredTransaction';
@@ -30,34 +30,46 @@ export function TipJar({ refreshKey = 0, onTipSuccess }: TipJarProps) {
   // Preset tip amounts
   const presetAmounts = ['0.1', '0.5', '1.0', '5.0'];
 
-  // Fetch tip jar statistics
-  useEffect(() => {
-    const fetchTipJarStats = async () => {
-      if (!TIP_JAR_ID || TIP_JAR_ID === '0x0') return;
+  // Fetch tip jar statistics - using useCallback to make it reusable
+  const fetchTipJarStats = useCallback(async () => {
+    if (!TIP_JAR_ID || TIP_JAR_ID === '0x0') return;
 
-      try {
-        const tipJarObject = await client.getObject({
-          id: TIP_JAR_ID,
-          options: {
-            showContent: true,
-          },
-        });
+    try {
+      console.log('Fetching tip jar stats for ID:', TIP_JAR_ID);
+      const tipJarObject = await client.getObject({
+        id: TIP_JAR_ID,
+        options: {
+          showContent: true,
+        },
+      });
 
-        if (tipJarObject.data?.content && 'fields' in tipJarObject.data.content) {
-          const fields = tipJarObject.data.content.fields as Record<string, unknown>;
-          setTipJarStats({
-            owner: String(fields.owner || ''),
-            totalTips: String(fields.total_tips_received || '0'),
-            tipCount: String(fields.tip_count || '0'),
-          });
-        }
-      } catch (error) {
-        console.error('Error fetching tip jar stats:', error);
+      console.log('Tip jar object response:', JSON.stringify(tipJarObject, null, 2));
+
+      if (tipJarObject.data?.content && 'fields' in tipJarObject.data.content) {
+        const fields = tipJarObject.data.content.fields as Record<string, unknown>;
+        console.log('Tip jar fields:', JSON.stringify(fields, null, 2));
+        console.log('Available field keys:', Object.keys(fields));
+        
+        const newStats = {
+          owner: String(fields.owner || ''),
+          totalTips: String(fields.balance || '0'), // This is the total SUI amount
+          tipCount: String(fields.total_tips || '0'), // This is the count of tips
+        };
+        
+        console.log('Setting new stats:', JSON.stringify(newStats, null, 2));
+        setTipJarStats(newStats);
+      } else {
+        console.log('No valid content found in tip jar object');
       }
-    };
+    } catch (error) {
+      console.error('Error fetching tip jar stats:', error);
+    }
+  }, [client, TIP_JAR_ID]);
 
+  // Fetch tip jar statistics on mount and refreshKey change
+  useEffect(() => {
     fetchTipJarStats();
-  }, [client, refreshKey]);
+  }, [fetchTipJarStats, refreshKey]);
 
   const sendTip = async () => {
     if (!currentAccount || !tipAmount || !PACKAGE_ID || !TIP_JAR_ID) {
@@ -115,11 +127,23 @@ export function TipJar({ refreshKey = 0, onTipSuccess }: TipJarProps) {
       });
 
       await executeSponsoredTransaction(tx, {
-        onSuccess: (result) => {
+        onSuccess: async (result) => {
           console.log('Tip sent successfully:', result);
           alert(`Tip of ${tipAmount} SUI sent successfully! (Gas-free transaction)`);
           setTipAmount('');
-          onTipSuccess?.(); // Refresh stats and balance
+          
+          // Wait for blockchain to finalize and refetch stats multiple times
+          const refetchWithRetries = async (attempts = 0) => {
+            if (attempts >= 5) return; // Max 5 attempts
+            
+            setTimeout(async () => {
+              await fetchTipJarStats();
+              refetchWithRetries(attempts + 1);
+            }, (attempts + 1) * 2000); // 2s, 4s, 6s, 8s, 10s delays
+          };
+          
+          refetchWithRetries();
+          onTipSuccess?.(); // This will also trigger a refresh via refreshKey
         },
         onError: (error) => {
           console.error('Error sending tip:', error);
